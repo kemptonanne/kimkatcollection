@@ -22,7 +22,6 @@ const SHIPMENT_CLAIM_FIELDS = [
   "Total",
   "Date Claimed",
 ];
-const SHIPMENT_HISTORY_PREFIX = ["Operation ID", "Cycle", "Closed At", "Bag Number"];
 const SHIPMENT_DETAILS_TAB = "Shipment Details";
 const SHIPMENT_DETAILS_ACTION_CELL = "R3";
 
@@ -36,6 +35,7 @@ function installShipmentDetailsControl_(spreadsheet) {
     throw new Error("Shipment Details column V is already in use.");
   heading.setValue("Ready shipment actions");
   const choices = sheet.getRange("V5:V");
+  const bagsRange = trackerWorkingRange_(spreadsheet, "Bags");
   sheet
     .getRange("V5")
     .setFormula(
@@ -289,9 +289,9 @@ function readShipmentCloseSnapshot_(spreadsheetId, spreadsheet = requireKimKatTr
       trackerWorkingRange_(spreadsheet, "Bags") + "A1:M",
       trackerWorkingRange_(spreadsheet, "Claims") + "A1:G",
       "Customers!A1:H",
-      "'Bag History'!A1:O",
-      "'Claim History'!A1:L",
-      "'Cycle Operations'!A1:E",
+      "'Bag History'",
+      "'Claim History'",
+      "'Cycle Operations'",
     ],
     fields:
       "sheets(properties(sheetId,title),data(rowData(values(userEnteredValue,effectiveValue))))",
@@ -319,62 +319,34 @@ function planShipmentClose_(snapshot, operation, changedRows) {
   const claimFields = shipmentColumns_(claimHeader, SHIPMENT_CLAIM_FIELDS);
   const bagNumberIndex = shipmentBagNumberColumn_(bagHeader);
   const claimBagIndex = shipmentBagNumberColumn_(claimHeader);
-  const bagArchiveFields = SHIPMENT_HISTORY_PREFIX.concat(SHIPMENT_BAG_FIELDS);
-  const claimArchiveFields = SHIPMENT_HISTORY_PREFIX.concat(SHIPMENT_CLAIM_FIELDS, [
-    "Customer ID",
-    "Shipment ID",
+  const bagArchive = shipmentArchiveLayout_(bagHistory, "Bag History", [
+    "Cycle ID", "Cycle", "Closed At", "Bag Number", ...SHIPMENT_BAG_FIELDS,
   ]);
-  const currentLayout = ["Bag ID", "Shipment ID"].includes(
-    shipmentCellValue_(bagHistory.rows[0][0]),
-  );
-  const bagColumns = [
-    shipmentCellValue_(bagHistory.rows[0][0]),
-    "Cycle ID",
-    "Cycle",
-    "Closed At",
-    "Bag Number",
-    "Customer ID",
-    ...SHIPMENT_BAG_FIELDS.filter((name) => !["Customer ID", "Shipment ID"].includes(name)),
-  ];
-  const claimColumns = [
-    shipmentCellValue_(claimHistory.rows[0][0]),
-    "Cycle ID",
-    "Cycle",
-    "Bag Number",
-    "Customer ID",
-    ...SHIPMENT_CLAIM_FIELDS,
-  ];
-
-  const requests = [
-    ...shipmentArchiveHeader_(
-      bagHistory,
-      currentLayout ? bagColumns : bagArchiveFields,
-      currentLayout ? 0 : 2,
-    ),
-    ...shipmentArchiveHeader_(
-      claimHistory,
-      currentLayout ? claimColumns : claimArchiveFields,
-      currentLayout ? 0 : 2,
-    ),
-    ...shipmentArchiveHeader_(
-      operations,
-      currentLayout
-        ? ["Cycle ID", "Closed On", "Bag Count", "Claim Count"]
-        : ["Operation ID", "Cycle", "Closed At", "Bag Count", "Claim Count"],
-      0,
-    ),
-  ];
+  const claimArchive = shipmentArchiveLayout_(claimHistory, "Claim History", [
+    "Cycle ID", "Cycle", "Bag Number", "Customer ID", "Shipment ID", ...SHIPMENT_CLAIM_FIELDS,
+  ]);
+  const cycleArchive = shipmentArchiveLayout_(operations, "Cycle Operations", [
+    "Cycle ID", "Closed At", "Bag Count", "Claim Count",
+  ]);
+  const requests = [...bagArchive.headerUpdates, ...claimArchive.headerUpdates];
   const historyIds = new Set(
-    bagHistory.rows
-      .slice(1)
-      .filter(
-        (row) =>
-          !currentLayout ||
-          ["shipped", "repo"].includes(String(shipmentCellValue_(row[12])).trim().toLowerCase()),
+    bagHistory.rows.slice(1)
+      .filter((row) => {
+        const status = shipmentCellValue_(row[bagArchive.fields.indexOf("Status")]);
+        return /^(shipped|repo)$/i.test(String(status).trim()) || bagArchive.legacy;
+      })
+      .flatMap((row) =>
+        bagArchive.fields.flatMap((field, column) =>
+          field === "Shipment ID" ? [shipmentCellValue_(row[column])] : [],
+        ),
       )
-      .map((row) => shipmentCellValue_(row[currentLayout ? 0 : 14]))
       .filter(Boolean),
   );
+  const archiveCycle = {
+    "Cycle ID": operation.id,
+    Cycle: operation.cycle,
+    "Closed At": operation.closedAt,
+  };
   const seenIds = new Set();
   const seenBags = new Set();
   const shipped = new Map();
@@ -414,24 +386,13 @@ function planShipmentClose_(snapshot, operation, changedRows) {
     if (historyIds.has(shipmentId))
       throw new Error("A shipped bag still has an already archived shipment ID.");
 
-    const fields = SHIPMENT_BAG_FIELDS.map((name) =>
-      name === "Status" && chosenReady ? "Shipped" : shipmentCellValue_(row[bagFields[name]]),
+    const values = Object.fromEntries(
+      SHIPMENT_BAG_FIELDS.map((name) => [name, shipmentCellValue_(row[bagFields[name]])]),
     );
-    const prefix = [operation.id, operation.cycle, operation.closedAt, bagValue];
-    bagRows.push(
-      currentLayout
-        ? [
-            shipmentId,
-            operation.id,
-            operation.cycle,
-            operation.closedAt,
-            bagValue,
-            customerId,
-            ...fields.slice(0, -2),
-          ]
-        : prefix.concat(fields),
-    );
-    shipped.set(number, { prefix, customerId, shipmentId });
+    if (chosenReady) values.Status = "Shipped";
+    const archiveBag = { ...archiveCycle, "Bag Number": bagValue, ...values };
+    bagRows.push(bagArchive.fields.map((field) => archiveBag[field] ?? ""));
+    shipped.set(number, { bagValue, customerId, shipmentId });
     const toClear = ["Payment Due Date", "Shipment ID"];
     if (!permanent || status === "repo")
       toClear.push("TikTok Handle", "Customer Name", "Customer ID", "Notes");
@@ -454,12 +415,17 @@ function planShipmentClose_(snapshot, operation, changedRows) {
     const row = claims.rows[i];
     const bag = shipped.get(String(shipmentCellValue_(row[claimBagIndex])).trim());
     if (!bag) continue;
-    const fields = SHIPMENT_CLAIM_FIELDS.map((name) => shipmentCellValue_(row[claimFields[name]]));
-    claimRows.push(
-      currentLayout
-        ? [bag.shipmentId, operation.id, operation.cycle, bag.prefix[3], bag.customerId, ...fields]
-        : bag.prefix.concat(fields, [bag.customerId, bag.shipmentId]),
+    const values = Object.fromEntries(
+      SHIPMENT_CLAIM_FIELDS.map((name) => [name, shipmentCellValue_(row[claimFields[name]])]),
     );
+    const archiveClaim = {
+      ...values,
+      ...archiveCycle,
+      "Bag Number": bag.bagValue,
+      "Customer ID": bag.customerId,
+      "Shipment ID": bag.shipmentId,
+    };
+    claimRows.push(claimArchive.fields.map((field) => archiveClaim[field] ?? ""));
     const inputColumns = [
       claimBagIndex,
       ...SHIPMENT_CLAIM_FIELDS.filter((name) => name !== "Total").map((name) => claimFields[name]),
@@ -470,13 +436,14 @@ function planShipmentClose_(snapshot, operation, changedRows) {
 
   requests.push(shipmentAppend_(bagHistory.id, bagRows));
   if (claimRows.length) requests.push(shipmentAppend_(claimHistory.id, claimRows));
-  requests.push(
-    shipmentAppend_(operations.id, [
-      currentLayout
-        ? [operation.id, operation.closedAt, bagRows.length, claimRows.length]
-        : [operation.id, operation.cycle, operation.closedAt, bagRows.length, claimRows.length],
-    ]),
-  );
+  const archiveOperation = {
+    ...archiveCycle,
+    "Bag Count": bagRows.length,
+    "Claim Count": claimRows.length,
+  };
+  requests.push(shipmentAppend_(operations.id, [
+    cycleArchive.fields.map((field) => archiveOperation[field] ?? ""),
+  ]));
   requests.push(...clearRequests);
   return { bagCount: bagRows.length, claimCount: claimRows.length, outstanding, requests };
 }
@@ -635,23 +602,40 @@ function shipmentBagNumberColumn_(headers) {
   return matches[0];
 }
 
-function shipmentArchiveHeader_(sheet, expected, newColumns) {
-  const header = sheet.rows[0].map(shipmentCellValue_);
-  for (let i = 0; i < expected.length; i++) {
-    if (header[i] === expected[i]) continue;
-    const firstNew = expected.length - newColumns;
-    if (
-      i === firstNew &&
-      expected.slice(i).every((_, j) => !header[i + j]) &&
-      sheet.rows
-        .slice(1)
-        .every((row) => row.slice(i, expected.length).every((cell) => !cell.userEnteredValue))
-    ) {
-      return [shipmentUpdate_(sheet.id, 0, i, expected.slice(i))];
+function shipmentArchiveLayout_(sheet, tab, required) {
+  const headers = sheet.rows[0].map(shipmentCellValue_);
+  const legacy = headers.includes("Operation ID");
+  const aliases = {
+    "Bag ID": "Shipment ID",
+    "Operation ID": "Cycle ID",
+    "Closed On": "Closed At",
+    Closed: "Closed At",
+    Bag: "Bag Number",
+    Balance: "Balance Due",
+    "Payment Due": "Payment Due Date",
+    Permanent: "Permanent Bag",
+    Company: "Company Name",
+  };
+  const fields = headers.map((header) =>
+    Object.hasOwn(aliases, header) ? aliases[header] : header,
+  );
+  const headerUpdates = [];
+  for (const field of required) {
+    const found = fields.filter((name) => name === field).length;
+    if (found === 1 || (field === "Shipment ID" && found === 2 &&
+        headers.includes("Bag ID") && headers.includes("Shipment ID"))) continue;
+
+    // Older claim archives acquired their identifiers when first used by the cleanup tool.
+    if (!found && legacy && tab === "Claim History" &&
+        ["Customer ID", "Shipment ID"].includes(field)) {
+      const column = fields.length;
+      fields.push(field);
+      headerUpdates.push(shipmentUpdate_(sheet.id, 0, column, [field]));
+      continue;
     }
-    throw new Error("Archive layout changed at column " + (i + 1) + ".");
+    throw new Error(tab + " has a " + (found ? "duplicate" : "missing") + " header for " + field + ".");
   }
-  return [];
+  return { fields, headerUpdates, legacy };
 }
 
 function shipmentCellValue_(cell) {
