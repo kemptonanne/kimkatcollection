@@ -58,15 +58,28 @@ async function readLookupSheets() {
   if (!spreadsheetId) throw new Error("Missing GOOGLE_SHEETS_SPREADSHEET_ID.");
 
   const client = getSheetsClient();
+  const root = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}`;
   const url = new URL(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet`,
   );
-  url.searchParams.append("ranges", "Bags!A2:H");
-  url.searchParams.append("ranges", "Claims!A2:G");
   url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
 
   let valueRanges: SheetValueRange[] | undefined;
   try {
+    const { data: metadata } = await client.request<{
+      sheets?: { properties?: { title?: string } }[];
+    }>({
+      url: root + "?fields=sheets.properties.title",
+    });
+    const names = new Set(metadata.sheets?.map((sheet) => sheet.properties?.title));
+    for (const [preferred, legacy, cells] of [
+      ["Current Bags", "Bags", "A2:H"],
+      ["Current Claims", "Claims", "A2:G"],
+    ]) {
+      const tab = names.has(preferred) ? preferred : legacy;
+      if (!names.has(tab)) throw new Error("Missing tracker tab");
+      url.searchParams.append("ranges", "'" + tab + "'!" + cells);
+    }
     const { data } = await client.request<{ valueRanges?: SheetValueRange[] }>({
       url: url.toString(),
     });
