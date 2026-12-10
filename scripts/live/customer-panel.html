@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <style>
+    body { font: 14px Arial, sans-serif; color: #241b32; margin: 16px; }
+    label, input, select { display: block; }
+    input, select, button { font: inherit; padding: 7px; margin: 4px 0 10px; }
+    input:not([type=checkbox]), select { width: 100%; box-sizing: border-box; }
+    button { background: #5b3f86; color: white; border: 0; border-radius: 4px; padding: 8px 12px; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    input[type=checkbox] { display: inline; }
+    details { border-top: 1px solid #ddd4e8; padding-top: 12px; }
+    summary { cursor: pointer; }
+    small { display: block; margin-bottom: 10px; }
+    #message { min-height: 2em; }
+  </style>
+</head>
+<body>
+  <section id="assign" hidden>
+    <h2 id="bag"></h2>
+    <label for="query">Find a customer</label>
+    <input id="query" type="search" placeholder="Name or TikTok handle" autofocus>
+    <select id="matches" aria-label="Matching customers" size="5"></select>
+    <button id="assignButton" disabled>Assign</button>
+    <details>
+      <summary>Add customer</summary>
+      <form id="newCustomer">
+        <label for="first">First name</label><input id="first" maxlength="100">
+        <label for="last">Last name</label><input id="last" maxlength="100">
+        <label for="handle">TikTok handle (optional)</label><input id="handle" maxlength="100">
+        <button>Add and assign</button>
+      </form>
+    </details>
+  </section>
+  <section id="review" hidden>
+    <label for="responses">Responses to review</label>
+    <select id="responses"></select>
+    <small id="details"></small>
+    <div id="reviewActions">
+      <label for="reviewQuery">Find the existing customer</label>
+      <input id="reviewQuery" type="search" placeholder="Name or TikTok handle">
+      <select id="reviewMatches" aria-label="Matching customers" size="5"></select>
+      <small id="existingDetails"></small>
+      <label><input id="overwrite" type="checkbox"> Replace conflicting contact details</label>
+      <button id="link" disabled>Link to this customer</button>
+      <button id="separate">Create separate customer</button>
+    </div>
+  </section>
+  <p id="message" role="status" aria-live="polite"></p>
+  <script>
+    const state = <?!= state ?>;
+    const byId = id => document.getElementById(id);
+    const message = text => { byId("message").textContent = text; };
+    const rpc = (method, ...args) => new Promise((resolve, reject) =>
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[method](...args));
+    const fail = error => message(error.message || String(error));
+    let saving = false;
+    let assigned = false;
+    let responses = [];
+
+    function wireSearch(input, select, button) {
+      let revision = 0;
+      let timer;
+      async function search() {
+        const current = ++revision;
+        select.replaceChildren();
+        button.disabled = true;
+        clearTimeout(timer);
+        if (!input.value.trim()) return;
+        const query = input.value;
+        timer = setTimeout(async () => {
+          try {
+            const results = await rpc("searchTrackerCustomers", query);
+            if (current !== revision) return;
+            for (const customer of results) {
+              select.add(new Option(
+                customer.name + " · " + (customer.handle ? "@" + customer.handle : "No handle on file"),
+                customer.id,
+              ));
+            }
+            select.selectedIndex = -1;
+          } catch (error) {
+            if (current === revision) fail(error);
+          }
+        }, 180);
+      }
+      select.addEventListener("change", () => { button.disabled = saving || assigned || !select.value; });
+      input.addEventListener("input", search);
+      return search;
+    }
+
+    async function save(task) {
+      if (saving || assigned) return;
+      saving = true;
+      message("Saving…");
+      const controls = [...document.querySelectorAll("button")].filter(button => !button.disabled);
+      controls.forEach(button => { button.disabled = true; });
+      try { await task(); } catch (error) { fail(error); }
+      finally {
+        saving = false;
+        if (!assigned) controls.forEach(button => { button.disabled = false; });
+      }
+    }
+
+    if (state.mode === "assign") {
+      byId("assign").hidden = false;
+      byId("bag").textContent = "Bag " + state.target.bag;
+      wireSearch(byId("query"), byId("matches"), byId("assignButton"));
+      const assign = customer => save(async () => {
+        const name = await rpc("assignTrackerCustomer", {
+          row: state.target.row, bag: state.target.bag, ...customer,
+        });
+        assigned = true;
+        message(name + " assigned to bag " + state.target.bag + ".");
+      });
+      byId("assignButton").onclick = () => assign({ id: byId("matches").value });
+      byId("newCustomer").onsubmit = event => {
+        event.preventDefault();
+        assign({ first: byId("first").value, last: byId("last").value, handle: byId("handle").value });
+      };
+    } else {
+      byId("review").hidden = false;
+      const search = wireSearch(byId("reviewQuery"), byId("reviewMatches"), byId("link"));
+      const selected = () => responses[byId("responses").selectedIndex];
+      function showResponse() {
+        const response = selected();
+        byId("reviewActions").hidden = !response;
+        byId("details").textContent = response ? [
+          response.fields.Email, response.fields["Shipping Address"], response.fields.Birthday,
+        ].filter(Boolean).join(" · ") : "No responses need review.";
+        byId("reviewQuery").value = response?.fields["First Name"] || response?.name || response?.handle || "";
+        byId("existingDetails").textContent = "";
+        byId("overwrite").checked = false;
+        search();
+      }
+      async function refresh() {
+        responses = await rpc("listTrackerCustomerReviews");
+        byId("responses").replaceChildren(...responses.map(response => new Option(
+          (response.name || "Missing name") + " · " + (response.handle ? "@" + response.handle : "No handle on file"),
+          response.row,
+        )));
+        showResponse();
+      }
+      const resolve = create => {
+        const response = selected();
+        if (!response || (!create && !byId("reviewMatches").value)) return;
+        if (create && !confirm("Create a separate customer for " + (response.name || "this response") + "?")) return;
+        return save(async () => {
+          await rpc("resolveTrackerCustomerReview", {
+            row: response.row, token: response.token, create,
+            id: create ? "" : byId("reviewMatches").value, overwrite: byId("overwrite").checked,
+          });
+          await refresh();
+          message("Response resolved.");
+        });
+      };
+      byId("responses").onchange = showResponse;
+      byId("reviewQuery").addEventListener("input", () => {
+        byId("existingDetails").textContent = "";
+      });
+      byId("reviewMatches").addEventListener("change", async () => {
+        const response = selected();
+        const id = byId("reviewMatches").value;
+        byId("existingDetails").textContent = "";
+        try {
+          const details = await rpc("getTrackerCustomerReviewDetails", id);
+          if (selected() === response && byId("reviewMatches").value === id)
+            byId("existingDetails").textContent = details.length ? "On file: " + details.join(" · ") : "No contact details on file.";
+        } catch (error) { fail(error); }
+      });
+      byId("link").onclick = () => resolve(false);
+      byId("separate").onclick = () => resolve(true);
+      refresh().catch(fail);
+    }
+  </script>
+</body>
+</html>

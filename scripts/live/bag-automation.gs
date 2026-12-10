@@ -4,6 +4,9 @@ function onOpen(event) {
   if (!isKimKatTracker_(event?.source)) return;
   SpreadsheetApp.getUi()
     .createMenu("KimKat")
+    .addItem("Assign customer", "showCustomerAssignment")
+    .addItem("Review customer forms", "showCustomerFormReview")
+    .addSeparator()
     .addItem("Move Shipped Bags to History", "closeShippedBags")
     .addItem("Clear Repo Bags", "clearRepoBags")
     .addToUi();
