@@ -496,7 +496,8 @@ function planNewShipments_(snapshot, changedRows, newId) {
     if (paid !== 0 && paid !== "") continue;
     const handle = shipmentHandle_(shipmentCellValue_(row[bagFields["TikTok Handle"]]));
     const name = shipmentIdentityText_(shipmentCellValue_(row[bagFields["Customer Name"]]));
-    if (!name || !handle) continue;
+    const previousCustomer = shipmentCellValue_(row[bagFields["Customer ID"]]);
+    if (!name || (!handle && !previousCustomer)) continue;
     const matchingIds = new Set(
       customers.rows.slice(1).flatMap((customer) => {
         const canonicalName = Object.values(customerName)
@@ -507,47 +508,14 @@ function planNewShipments_(snapshot, changedRows, newId) {
           shipmentCellValue_(customer[customerFields["TikTok Handle"]]),
         );
         const id = shipmentCellValue_(customer[customerFields["Customer ID"]]);
-        return id && canonicalHandle === handle && shipmentIdentityText_(canonicalName) === name
+        return id && (previousCustomer ? id === previousCustomer :
+          canonicalHandle === handle && shipmentIdentityText_(canonicalName) === name)
           ? [id]
           : [];
       }),
     );
-    const previousCustomer = shipmentCellValue_(row[bagFields["Customer ID"]]);
-    if (
-      !matchingIds.size &&
-      previousCustomer &&
-      shipmentCellValue_(row[bagFields["Permanent Bag"]]) === true
-    ) {
-      const history = snapshot["Bag History"].rows;
-      const headers = history[0].map(shipmentCellValue_);
-      const idColumn = headers.indexOf("Customer ID");
-      const existingIds = customers.rows
-        .slice(1)
-        .some(
-          (customer) =>
-            shipmentCellValue_(customer[customerFields["Customer ID"]]) === previousCustomer,
-        );
-      if (
-        idColumn >= 0 &&
-        existingIds &&
-        history
-          .slice(1)
-          .some(
-            (record) =>
-              shipmentCellValue_(record[idColumn]) === previousCustomer &&
-              String(shipmentCellValue_(record[headers.indexOf("Bag Number")])).trim() === number &&
-              shipmentHandle_(shipmentCellValue_(record[headers.indexOf("TikTok Handle")])) ===
-                handle &&
-              shipmentIdentityText_(
-                shipmentCellValue_(record[headers.indexOf("Customer Name")]),
-              ) === name,
-          )
-      )
-        matchingIds.add(previousCustomer);
-    }
     if (matchingIds.size !== 1) continue;
     const customerId = matchingIds.values().next().value;
-    if (previousCustomer && previousCustomer !== customerId) continue;
     requests.push(
       shipmentResetCell_(
         bags.id,

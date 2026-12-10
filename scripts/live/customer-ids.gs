@@ -19,6 +19,8 @@ function assignCustomerIdsOnChange(event) {
   if (!event?.range || !isKimKatTracker_(event.source)) return;
   const range = event.range;
   const sheet = range.getSheet();
+  if (event.namedValues && sheet.getName() === CUSTOMER_RESPONSE_SHEET)
+    return intakeTrackerCustomerForm_(event);
   if (
     sheet.getName() !== CUSTOMER_SHEET ||
     range.getLastRow() < 2
