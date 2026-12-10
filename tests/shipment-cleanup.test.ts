@@ -6,7 +6,8 @@ const source = readFileSync(new URL("../scripts/live/shipment-close.gs", import.
 
 const fixture = `
 const headers = {
-  Bags: ["Bag", ...SHIPMENT_BAG_FIELDS],
+  Bags: ["Bag", "TikTok Handle", "Customer Name", "Bag Total", "Payments Received", "Balance",
+    "Payment Due", "Status", "Notes", "Permanent", "Customer ID", "Shipment ID"],
   Claims: ["Bag", ...SHIPMENT_CLAIM_FIELDS],
   "Bag History": ["Closed", "Status", "Bag", "Customer Name", "TikTok Handle", "Balance",
     "Bag Total", "Payments Received", "Payment Due", "Permanent", "Notes", "Shipment ID",

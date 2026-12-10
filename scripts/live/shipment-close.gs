@@ -583,11 +583,18 @@ function shipmentHandle_(value) {
     .replace(/\/$/, "");
 }
 
+const SHIPMENT_BAG_HEADER_ALIASES = {
+  Balance: "Balance Due",
+  "Payment Due": "Payment Due Date",
+  Permanent: "Permanent Bag",
+};
+
 function shipmentColumns_(headers, names) {
+  const normalized = headers.map((header) => SHIPMENT_BAG_HEADER_ALIASES[header] ?? header);
   return Object.fromEntries(
     names.map((name) => {
-      const index = headers.indexOf(name);
-      if (index < 0 || index !== headers.lastIndexOf(name))
+      const index = normalized.indexOf(name);
+      if (index < 0 || index !== normalized.lastIndexOf(name))
         throw new Error("Missing or duplicate column: " + name);
       return [name, index];
     }),
@@ -611,9 +618,7 @@ function shipmentArchiveLayout_(sheet, tab, required) {
     "Closed On": "Closed At",
     Closed: "Closed At",
     Bag: "Bag Number",
-    Balance: "Balance Due",
-    "Payment Due": "Payment Due Date",
-    Permanent: "Permanent Bag",
+    ...SHIPMENT_BAG_HEADER_ALIASES,
     Company: "Company Name",
   };
   const fields = headers.map((header) =>

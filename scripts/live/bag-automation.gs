@@ -139,7 +139,7 @@ function verifyBagFormulaHeaders_(sheet) {
   if (
     headers[0] !== "Bag" ||
     headers[3] !== "Bag Total" ||
-    headers[5] !== "Balance Due" ||
+    !["Balance Due", "Balance"].includes(headers[5]) ||
     headers[7] !== "Status" ||
     headers[10] !== "Customer ID" ||
     headers[11] !== "Shipment ID"
